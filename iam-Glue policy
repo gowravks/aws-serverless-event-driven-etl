@@ -1,0 +1,73 @@
+----------ETL-Glue-Execution-Role---------------
+
+
+{
+	"Version": "2012-10-17",
+	"Statement": [
+		{
+			"Sid": "ReadInputAndScript",
+			"Effect": "Allow",
+			"Action": [
+				"s3:GetObject"
+			],
+			"Resource": [
+				"arn:aws:s3:::demo-s3-serverless-etl/input/*",
+				"arn:aws:s3:::demo-s3-serverless-etl/scripts/*"
+			]
+		},
+		{
+			"Sid": "WriteETLOutput",
+			"Effect": "Allow",
+			"Action": [
+				"s3:PutObject",
+				"s3:AbortMultipartUpload"
+			],
+			"Resource": [
+				"arn:aws:s3:::demo-s3-serverless-etl/processed/*",
+				"arn:aws:s3:::demo-s3-serverless-etl/rejected/*",
+				"arn:aws:s3:::demo-s3-serverless-etl/temp/*"
+			]
+		},
+		{
+			"Sid": "NotifyETLFailure",
+			"Effect": "Allow",
+			"Action": [
+				"sns:Publish"
+			],
+			"Resource": "arn:aws:sns:ap-southeast-2:895776097572:serverless-etl-notifications"
+		}
+	]
+}
+
+
+--------------------ETL-Glue-CloudWatch-Policy-----------------
+
+
+{
+	"Version": "2012-10-17",
+	"Statement": [
+		{
+			"Sid": "CreateGlueLogGroups",
+			"Effect": "Allow",
+			"Action": "logs:CreateLogGroup",
+			"Resource": "*"
+		},
+		{
+			"Sid": "WriteGlueLogs",
+			"Effect": "Allow",
+			"Action": [
+				"logs:CreateLogStream",
+				"logs:PutLogEvents"
+			],
+			"Resource": "arn:aws:logs:ap-south-1:895776097572:log-group:/aws-glue/*:*"
+		}
+	]
+}
+
+
+
+
+
+
+
+------------
