@@ -1,0 +1,191 @@
+
+import sys
+from datetime import datetime, timezone
+
+from awsglue.utils import getResolvedOptions
+from awsglue.context import GlueContext
+from awsglue.job import Job
+from pyspark.context import SparkContext
+from pyspark.sql import functions as F
+from pyspark.sql.window import Window
+
+args = getResolvedOptions(
+    sys.argv,
+    ["JOB_NAME", "input_path", "bucket", "source_key", "run_id"]
+)
+
+sc = SparkContext.getOrCreate()
+glueContext = GlueContext(sc)
+spark = glueContext.spark_session
+job = Job(glueContext)
+job.init(args["JOB_NAME"], args)
+
+input_path = args["input_path"]
+bucket = args["bucket"]
+source_key = args["source_key"]
+run_id = args["run_id"]
+
+required = ["employee_id", "name", "department", "salary", "city"]
+
+try:
+    if source_key.lower().endswith(".csv"):
+        df = spark.read.option("header", True).option(
+            "inferSchema", False
+        ).csv(input_path)
+
+    elif source_key.lower().endswith(".json"):
+        df = spark.read.option("multiLine", True).json(input_path)
+
+    else:
+        raise ValueError("Unsupported file format")
+
+    # Fail the entire job for missing required columns
+    missing = set(required) - set(df.columns)
+
+    if missing:
+        raise ValueError(
+            f"Missing required columns: {sorted(missing)}"
+        )
+
+    df = df.select(*required)
+
+    # Clean whitespace and empty strings
+    for col in required:
+        df = df.withColumn(
+            col,
+            F.trim(F.col(col).cast("string"))
+        )
+
+    df = df.withColumn(
+        "employee_id",
+        F.when(F.col("employee_id") == "", None)
+         .otherwise(F.col("employee_id"))
+    )
+
+    df = df.withColumn(
+        "salary_value",
+        F.expr("try_cast(salary as decimal(12,2))")
+    )
+
+    # Validation
+    df = df.withColumn(
+        "reject_reason",
+        F.when(
+            F.col("employee_id").isNull(),
+            "Missing employee_id"
+        ).when(
+            F.col("name").isNull() | (F.col("name") == ""),
+            "Missing name"
+        ).when(
+            F.col("department").isNull() |
+            (F.col("department") == ""),
+            "Missing department"
+        ).when(
+            F.col("city").isNull() | (F.col("city") == ""),
+            "Missing city"
+        ).when(
+            F.col("salary_value").isNull(),
+            "Invalid salary"
+        ).when(
+            F.col("salary_value") < 0,
+            "Negative salary"
+        )
+    )
+
+    # Split invalid records first
+    rejected = df.filter(
+        F.col("reject_reason").isNotNull()
+    )
+
+    valid = df.filter(
+        F.col("reject_reason").isNull()
+    )
+
+    # Duplicate removal on valid data
+    window = Window.partitionBy(
+        "employee_id"
+    ).orderBy("employee_id")
+
+    valid = valid.withColumn(
+        "row_num",
+        F.row_number().over(window)
+    )
+
+    duplicate_records = valid.filter(
+        F.col("row_num") > 1
+    ).withColumn(
+        "reject_reason",
+        F.lit("Duplicate employee_id")
+    )
+
+    rejected = rejected.unionByName(
+        duplicate_records,
+        allowMissingColumns=True
+    )
+
+    valid = valid.filter(
+        F.col("row_num") == 1
+    )
+
+    valid = valid.drop(
+        "row_num", "reject_reason"
+    )
+
+    valid = valid.withColumn(
+        "department",
+        F.upper(F.col("department"))
+    )
+
+    valid = valid.withColumn(
+        "salary",
+        F.col("salary_value")
+    ).drop("salary_value")
+
+    valid = valid.withColumn(
+        "source_file",
+        F.lit(source_key)
+    )
+
+    valid = valid.withColumn(
+        "run_id",
+        F.lit(run_id)
+    )
+
+    valid = valid.withColumn(
+        "processed_timestamp",
+        F.current_timestamp()
+    )
+
+    rejected = rejected.withColumn(
+        "source_file",
+        F.lit(source_key)
+    )
+
+    rejected = rejected.withColumn(
+        "run_id",
+        F.lit(run_id)
+    )
+
+    valid_path = (
+        f"s3://{bucket}/Processed/{run_id}/"
+    )
+
+    rejected_path = (
+        f"s3://{bucket}/Rejected/{run_id}/"
+    )
+
+    valid.write.mode("overwrite").parquet(valid_path)
+
+    rejected.write.mode("overwrite").parquet(
+        rejected_path
+    )
+
+    print(f"ETL completed for {source_key}")
+    print(f"Valid output: {valid_path}")
+    print(f"Rejected output: {rejected_path}")
+
+    job.commit()
+
+except Exception as exc:
+    print(f"ETL FAILURE: {str(exc)}")
+    raise
