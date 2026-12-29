@@ -1,0 +1,40 @@
+------------ETL-Notification-Lambda-Role------------
+
+
+{
+	"Version": "2012-10-17",
+	"Statement": [
+		{
+			"Sid": "ReadInputFiles",
+			"Effect": "Allow",
+			"Action": [
+				"s3:GetObject"
+			],
+			"Resource": "arn:aws:s3:::demo-s3-serverless-etl/input/*"
+		},
+		{
+			"Sid": "ManageProcessingMarkers",
+			"Effect": "Allow",
+			"Action": [
+				"s3:GetObject",
+				"s3:PutObject",
+				"s3:DeleteObject"
+			],
+			"Resource": "arn:aws:s3:::demo-s3-serverless-etl/control/processing-status/*"
+		},
+		{
+			"Sid": "StartETLJob",
+			"Effect": "Allow",
+			"Action": [
+				"glue:StartJobRun"
+			],
+			"Resource": "arn:aws:glue:ap-southeast-2:895776097572:job/serverless-etl-glue-job"
+		},
+		{
+			"Sid": "PublishFailureEmail",
+			"Effect": "Allow",
+			"Action": "sns:Publish",
+			"Resource": "arn:aws:sns:ap-southeast-2:895776097572:serverless-etl-notifications"
+		}
+	]
+}
