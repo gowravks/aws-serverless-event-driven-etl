@@ -1,1 +1,45 @@
+------------etl-s3-upload-rule-----------------
+
+{
+  "source": ["aws.s3"],
+  "detail-type": ["Object Created"],
+  "detail": {
+    "bucket": {
+      "name": ["demo-s3-serverless-etl"]
+    },
+    "object": {
+      "key": [{
+        "prefix": "input/"
+      }]
+    }
+  }
+}
+
+
+
+------------ETL-Glue-Success-Rule-----------------
+
+{
+  "source": ["aws.glue"],
+  "detail-type": ["Glue Job State Change"],
+  "detail": {
+    "jobName": ["serverless-etl-glue-job"],
+    "state": ["SUCCEEDED"]
+  }
+}
+
+
+
+------------ETL-Glue-Failure-Rule-----------------
+
+
+{
+  "source": ["aws.glue"],
+  "detail-type": ["Glue Job State Change"],
+  "detail": {
+    "jobName": ["serverless-etl-glue-job"],
+    "state": ["FAILED", "TIMEOUT", "STOPPED"]
+  }
+}
+
 
