@@ -1,0 +1,167 @@
+
+import os
+import json
+import hashlib
+import urllib.parse
+import boto3
+
+from botocore.exceptions import ClientError
+
+REGION = os.environ.get(
+    "AWS_REGION", "ap-south-1"
+)
+
+BUCKET = os.environ["BUCKET_NAME"]
+GLUE_JOB = os.environ["GLUE_JOB_NAME"]
+SNS_TOPIC = os.environ["SNS_TOPIC_ARN"]
+STATUS_PREFIX = os.environ.get(
+    "STATUS_PREFIX", "control/processing-status/"
+)
+
+s3 = boto3.client("s3", region_name=REGION)
+glue = boto3.client("glue", region_name=REGION)
+sns = boto3.client("sns", region_name=REGION)
+
+
+def send_failure(subject, message):
+    sns.publish(
+        TopicArn=SNS_TOPIC,
+        Subject=subject[:100],
+        Message=message
+    )
+
+
+def lambda_handler(event, context):
+    bucket = None
+    key = None
+    marker_key = None
+
+    try:
+        detail = event.get("detail", {})
+
+        bucket = detail.get(
+            "bucket", {}
+        ).get("name")
+
+        key = detail.get(
+            "object", {}
+        ).get("key")
+
+        if not bucket or not key:
+            raise ValueError(
+                "Missing bucket or object key"
+            )
+
+        key = urllib.parse.unquote_plus(key)
+
+        if bucket != BUCKET:
+            return {"status": "ignored"}
+
+        if not key.startswith("input/"):
+            return {"status": "ignored"}
+
+        if not key.lower().endswith(
+            (".csv", ".json")
+        ):
+            return {"status": "ignored"}
+
+        marker_id = hashlib.sha256(
+            f"{bucket}/{key}".encode()
+        ).hexdigest()
+
+        marker_key = STATUS_PREFIX + marker_id + ".json"
+
+        # Atomically create marker
+        try:
+            s3.put_object(
+                Bucket=BUCKET,
+                Key=marker_key,
+                Body=json.dumps({
+                    "bucket": bucket,
+                    "key": key,
+                    "status": "STARTING"
+                }),
+                ContentType="application/json",
+                IfNoneMatch="*"
+            )
+
+        except ClientError as exc:
+            code = exc.response.get(
+                "Error", {}
+            ).get("Code")
+
+            if code in (
+                "PreconditionFailed",
+                "412"
+            ):
+                print(
+                    f"Duplicate event skipped: {key}"
+                )
+                return {"status": "duplicate"}
+
+            raise
+
+        run_id = marker_id[:20]
+
+        response = glue.start_job_run(
+            JobName=GLUE_JOB,
+            Arguments={
+                "--input_path": f"s3://{BUCKET}/{key}",
+                "--bucket": BUCKET,
+                "--source_key": key,
+                "--run_id": run_id
+            }
+        )
+
+        job_run_id = response["JobRunId"]
+
+        s3.put_object(
+            Bucket=BUCKET,
+            Key=marker_key,
+            Body=json.dumps({
+                "bucket": bucket,
+                "key": key,
+                "status": "STARTED",
+                "job_run_id": job_run_id,
+                "run_id": run_id
+            }),
+            ContentType="application/json"
+        )
+
+        print(
+            f"Glue started: {job_run_id} for {key}"
+        )
+
+        return {
+            "status": "started",
+            "job_run_id": job_run_id
+        }
+
+    except Exception as exc:
+        print(f"Lambda failure: {str(exc)}")
+
+        if marker_key:
+            try:
+                s3.delete_object(
+                    Bucket=BUCKET,
+                    Key=marker_key
+                )
+            except Exception as cleanup_error:
+                print(
+                    f"Marker cleanup failed: {cleanup_error}"
+                )
+
+        send_failure(
+            "ETL Pipeline - Trigger Failure",
+            f"""
+ETL pipeline failed to start Glue.
+
+Bucket: {bucket}
+Input: {key}
+Error: {str(exc)}
+
+Check Lambda CloudWatch logs.
+"""
+        )
+
+        raise
