@@ -75,7 +75,27 @@ The pipeline reacts to S3 events and runs only when files arrive. AWS-managed se
 
 ## 3. Architecture diagram
 
-![AWS Serverless ETL Architecture](docs/images/architecture.png)
+```mermaid
+flowchart LR
+    U[Developer or Data Producer] -->|Upload CSV or JSON| S3I[(S3 Input Bucket)]
+    S3I -->|Object Created event| EB1[EventBridge S3 Rule]
+    EB1 -->|Invoke| L1[AWS Lambda]
+    L1 -->|StartJobRun| G[AWS Glue ETL Job]
+    G -->|Schema and data validation| G
+    G -->|Valid records| S3P[(S3 Processed Output)]
+    G -->|Rejected records| S3R[(S3 Rejected Output)]
+    G -->|Job state event| EB2[EventBridge Glue State Rules]
+    EB2 -->|Notify| SNS[Amazon SNS]
+    SNS -->|Email| User[Subscriber]
+
+    L1 --> CW[Amazon CloudWatch Logs]
+    G --> CW
+    IAM[AWS IAM] -.->|Scoped permissions| L1
+    IAM -.->|Job permissions| G
+    IAM -.->|Event permissions| EB1
+    IAM -.->|Event permissions| EB2
+    IAM -.->|Publish permissions| SNS
+```
 
 ### Architecture explanation
 
